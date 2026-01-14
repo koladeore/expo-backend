@@ -6,41 +6,58 @@ import { Expo } from "expo-server-sdk";
 const router = express.Router();
 const expo = new Expo();
 
-// Send notification
 router.post("/", async (req, res) => {
   const { title, body } = req.body;
-  if (!title || !body)
+
+  if (!title || !body) {
     return res.status(400).json({ message: "Title & body required" });
+  }
 
   try {
     const tokens = await Token.find({});
     const messages = [];
 
-    tokens.forEach(({ token }) => {
-      if (Expo.isExpoPushToken(token)) {
-        messages.push({
-          to: token,
-          sound: "default",
-          title,
-          body,
-        });
+    for (const { token } of tokens) {
+      if (!Expo.isExpoPushToken(token)) {
+        // ❌ Remove invalid token
+        await Token.deleteOne({ token });
+        continue;
       }
-    });
 
-    // Save notifications to DB
-    const savedNotifications = await Notification.insertMany(
-      tokens.map(({ token }) => ({ title, body, token }))
-    );
-
-    // Send notifications in chunks
-    const chunks = expo.chunkPushNotifications(messages);
-    const tickets = [];
-    for (let chunk of chunks) {
-      tickets.push(await expo.sendPushNotificationsAsync(chunk));
+      messages.push({
+        to: token,
+        sound: "default",
+        title,
+        body,
+      });
     }
 
-    res.json({ message: "Notifications sent", tickets, savedNotifications });
+    /* 🔕 NOTHING TO SEND */
+    if (!messages.length) {
+      return res.json({ message: "No valid tokens" });
+    }
+
+    /* 🚀 SEND IN CHUNKS */
+    const chunks = expo.chunkPushNotifications(messages);
+    const tickets = [];
+
+    for (const chunk of chunks) {
+      const ticketChunk = await expo.sendPushNotificationsAsync(chunk);
+      tickets.push(...ticketChunk);
+    }
+
+    /* 🧾 SAVE ONLY SENT NOTIFICATIONS */
+    await Notification.insertMany(
+      messages.map((msg) => ({
+        title,
+        body,
+        token: msg.to,
+      }))
+    );
+
+    res.json({ success: true, tickets });
   } catch (err) {
+    console.error("Notification error:", err);
     res.status(500).json({ error: err.message });
   }
 });
